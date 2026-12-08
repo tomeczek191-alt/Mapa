@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kamienny Bród — mapa 3D TD (Forgotten Realms)</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #0d1210; }
+  #hud {
+    position: fixed; top: 16px; left: 16px; z-index: 10;
+    color: #e8dcbf; font-family: Georgia, 'Times New Roman', serif;
+    background: linear-gradient(160deg, rgba(24,20,14,.92), rgba(14,16,12,.92));
+    border: 1px solid #6b5a35; border-radius: 10px;
+    padding: 14px 18px; min-width: 300px;
+    box-shadow: 0 4px 24px rgba(0,0,0,.6);
+  }
+  #hud h1 { margin: 0; font-size: 21px; letter-spacing: 2px; color: #d9b96c; text-transform: uppercase; }
+  #hud .sub { font-size: 12px; color: #a99a74; margin: 3px 0 10px; font-style: italic; }
+  #hud .stats { display: flex; gap: 16px; font-size: 15px; margin-bottom: 10px; }
+  #hud .stats b { color: #ffd97a; }
+  #lore { font-size: 12px; color: #b6a988; line-height: 1.5; border-top: 1px solid #4a3f28; padding-top: 8px; }
+  #waveBtn {
+    margin-top: 10px; width: 100%; padding: 9px 0; cursor: pointer;
+    font-family: Georgia, serif; font-size: 15px; letter-spacing: 1px;
+    color: #f3e6c2; background: linear-gradient(180deg, #5a4322, #3a2b14);
+    border: 1px solid #8a6f3a; border-radius: 7px;
+  }
+  #waveBtn:hover { background: linear-gradient(180deg, #6d5330, #4a381c); }
+  #waveBtn:disabled { opacity: .5; cursor: default; }
+  #hint { font-size: 12px; color: #8f815f; margin-top: 8px; }
+  #overlay {
+    position: fixed; inset: 0; z-index: 20; display: none;
+    align-items: center; justify-content: center; flex-direction: column;
+    background: rgba(5,6,4,.82); color: #e8dcbf;
+    font-family: Georgia, serif; text-align: center;
+  }
+  #overlay h2 { font-size: 40px; letter-spacing: 3px; color: #c8524a; margin: 0 0 10px; }
+  #overlay button {
+    margin-top: 18px; padding: 10px 26px; cursor: pointer; font-family: Georgia, serif;
+    font-size: 16px; color: #f3e6c2; background: #3a2b14; border: 1px solid #8a6f3a; border-radius: 7px;
+  }
+  #vignette { position: fixed; inset: 0; pointer-events: none; z-index: 5;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(8,10,8,.55) 100%); }
+</style>
+</head>
+<body>
+<div id="vignette"></div>
+<div id="hud">
+  <h1>Kamienny Bród</h1>
+  <div class="sub">Przeprawa przez rzekę Dessarin · Wzgórza Trielta · Wybrzeże Miecza</div>
+  <div class="stats">
+    <span>Złoto: <b id="gold">240</b></span>
+    <span>Fala: <b id="wave">0</b></span>
+    <span>Brama: <b id="lives">10</b></span>
+  </div>
+  <button id="waveBtn">Rozpocznij falę</button>
+  <div id="hint">Kliknij kamienny krąg, by wznieść Wieżę Magów (100 zł). Toczką możesz obracać mapę.</div>
+  <div id="lore">Hordy goblinów z Wielkiej Pustki spływają ku wschodowi. Kamienny Bród to jedyna przeprawa przez Dessarin na wiele mil — jeśli padnie strażnica, droga na Kryptgarden stanie otworem.</div>
+</div>
+<div id="overlay">
+  <h2>BRAMA UPADŁA</h2>
+  <div id="overlaySub">Horda przeszła przez Kamienny Bród…</div>
+  <button onclick="location.reload()">Spróbuj ponownie</button>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const W = 240, D = 240, WATER_Y = -1.4;
+const FORD = new THREE.Vector2(-7, 0);
+const KEEP = new THREE.Vector2(98.4, -79.2);
+const SPAWN = new THREE.Vector2(-91, 82);
+const PATH_PCT = [[8,84],[16,74],[26,66],[35,58],[42,53],[47,50],[53,46],[60,40],[68,33],[76,27],[84,21],[91,17]];
+const SLOT_PCT = [[15,69],[27,78],[33,50],[39,64],[55,58],[62,29],[72,45],[80,13],[70,16],[88,33],[52,30],[23,42]];
+const pctToWorld = (p) => new THREE.Vector2((p[0]/100 - 0.5)*W, (p[1]/100 - 0.5)*D);
+
+function hash(ix, iz) {
+  let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  n ^= n >>> 16;
+  return (n >>> 0) / 4294967295;
+}
+function vnoise(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
+  const a = hash(ix, iz), b = hash(ix+1, iz), c = hash(ix, iz+1), d = hash(ix+1, iz+1);
+  const u = fx*fx*(3-2*fx), v = fz*fz*(3-2*fz);
+  return a + (b-a)*u + (c-a)*v + (a-b-c+d)*u*v;
+}
+function fbm(x, z, oct) {
+  let s = 0, amp = 1, f = 1, tot = 0;
+  for (let i = 0; i < oct; i++) { s += amp * vnoise(x*f, z*f); tot += amp; amp *= 0.5; f *= 2; }
+  return s / tot;
+}
+function gauss2(dx, dz, s) { return Math.exp(-(dx*dx + dz*dz) / (2*s*s)); }
+function smoothstep(a, b, x) { const t = Math.min(1, Math.max(0, (x-a)/(b-a))); return t*t*(3-2*t); }
+const lerp = (a, b, t) => a + (b-a)*t;
+const riverX = (z) => -7.2 + 5*Math.sin(z*0.03) + 2*Math.sin(z*0.013);
+
+function heightRaw(x, z) {
+  let h = 4.8 * fbm(x*0.012 + 7.3, z*0.012 + 3.1, 4) + 2.0 * fbm(x*0.05, z*0.05, 3);
+  h = h * 1.5 - 1.2;
+  h += smoothstep(-68, -114, x) * (13 + 9 * fbm(x*0.02, z*0.02, 3));
+  h += smoothstep(-92, -118, z) * 7;
+  h += 9.5 * gauss2(x-KEEP.x, z-KEEP.y, 24);
+  const d = Math.abs(x - riverX(z));
+  const fordMask = gauss2(x-FORD.x, z-FORD.y, 15);
+  h -= Math.exp(-(d*d)/72) * 5.4 * (1 - fordMask);
+  const riverClamp = smoothstep(10, 6, d) * (1 - Math.min(1, fordMask * 1.5));
+  if (riverClamp > 0) h = lerp(h, Math.min(h, WATER_Y - 1.4), riverClamp);
+  return Math.max(h, -6);
+}
+
+const roadFlat2D = PATH_PCT.map(pctToWorld);
+const roadCurve2 = new THREE.CatmullRomCurve3(roadFlat2D.map(v => new THREE.Vector3(v.x, 0, v.y)));
+const ROAD_SAMPLES = 700;
+const roadPts = roadCurve2.getPoints(ROAD_SAMPLES);
+const roadY = roadPts.map(p => heightRaw(p.x, p.z) + 0.12);
+const enemyPathPts = roadPts.map(p => p.clone());
+
+function terrainHeight(x, z) {
+  let h = heightRaw(x, z);
+  let bestD2 = Infinity, bestY = h;
+  for (let i = 0; i <= ROAD_SAMPLES; i += 3) {
+    const p = roadPts[i], dx = x - p.x, dz = z - p.z, d2 = dx*dx + dz*dz;
+    if (d2 < bestD2) { bestD2 = d2; bestY = roadY[i]; }
+  }
+  const dr = Math.sqrt(bestD2);
+  if (dr < 9) h = lerp(h, bestY, 1 - smoothstep(2.5, 8.5, dr));
+  const dk = Math.hypot(x - KEEP.x, z - KEEP.y);
+  if (dk < 24) h = lerp(h, 8.8, 1 - smoothstep(11, 23, dk));
+  return h;
+}
+function roadDistance(x, z) {
+  let bestD2 = Infinity;
+  for (let i = 0; i <= ROAD_SAMPLES; i += 2) {
+    const p = roadPts[i], dx = x - p.x, dz = z - p.z, d2 = dx*dx + dz*dz;
+    if (d2 < bestD2) bestD2 = d2;
+  }
+  return Math.sqrt(bestD2);
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xa9c2da);
+scene.fog = new THREE.Fog(0xa9c2da, 260, 720);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.5, 2000);
+camera.position.set(-70, 105, 145);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, 8);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.maxPolarAngle = 1.45;
+controls.minDistance = 35;
+controls.maxDistance = 340;
+
+const hemi = new THREE.HemisphereLight(0x9db8d6, 0x3e4a33, 0.55);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff0d8, 1.7);
+sun.position.set(-90, 130, 60);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -170; sun.shadow.camera.right = 170;
+sun.shadow.camera.top = 170; sun.shadow.camera.bottom = -170;
+sun.shadow.camera.far = 500;
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+
+const SEG = 256;
+const terrainGeo = new THREE.PlaneGeometry(W, D, SEG, SEG);
+terrainGeo.rotateX(-Math.PI/2);
+const pos = terrainGeo.attributes.position;
+const colors = new Float32Array(pos.count * 3);
+const cGrassA = new THREE.Color(0x41682e), cGrassB = new THREE.Color(0x7a9a4a);
+const cRock = new THREE.Color(0x7d766b), cDirt = new THREE.Color(0x8a6a45);
+const cSand = new THREE.Color(0xb3a37c), cBed = new THREE.Color(0x6b6152);
+const tmpC = new THREE.Color();
+for (let i = 0; i < pos.count; i++) {
+  const x = pos.getX(i), z = pos.getZ(i);
+  const h = terrainHeight(x, z);
+  pos.setY(i, h);
+  const hn = fbm(x*0.03 + 11, z*0.03 + 5, 3);
+  tmpC.copy(cGrassA).lerp(cGrassB, hn);
+  const hx = heightRaw(x + 1.5, z) - heightRaw(x, z), hz = heightRaw(x, z + 1.5) - heightRaw(x, z);
+  const slope = Math.hypot(hx, hz) / 1.5;
+  if (slope > 0.45 || h > 15) tmpC.lerp(cRock, Math.min(1, Math.max(slope > 0.45 ? (slope-0.45)*2.2 : 0, (h-15)/6)));
+  const dr = roadDistance(x, z);
+  if (dr < 6) tmpC.lerp(cDirt, 1 - smoothstep(2.2, 5.5, dr));
+  const drv = Math.abs(x - riverX(z));
+  if (drv < 10 && h < 0.9) tmpC.lerp(cSand, (1 - smoothstep(6, 10, drv)) * (1 - smoothstep(-0.2, 0.9, h)));
+  if (h < WATER_Y + 0.4) tmpC.lerp(cBed, 1 - smoothstep(WATER_Y - 1.6, WATER_Y + 0.4, h));
+  colors[i*3] = tmpC.r; colors[i*3+1] = tmpC.g; colors[i*3+2] = tmpC.b;
+}
+terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+terrainGeo.computeVertexNormals();
+const terrain = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
+terrain.receiveShadow = true;
+scene.add(terrain);
+
+const waterGeo = new THREE.PlaneGeometry(34, 250, 40, 80);
+waterGeo.rotateX(-Math.PI/2);
+const waterBase = waterGeo.attributes.position.array.slice();
+const waterMat = new THREE.MeshStandardMaterial({
+  color: 0x2f6d9e, transparent: true, opacity: 0.85, roughness: 0.15, metalness: 0.1
+});
+const water = new THREE.Mesh(waterGeo, waterMat);
+water.position.set(-7, WATER_Y, 0);
+scene.add(water);
+
+for (let i = 0; i <= ROAD_SAMPLES; i++) {
+  const p = roadPts[i], h = terrainHeight(p.x, p.z);
+  enemyPathPts[i].setY(h + 0.45);
+}
+const enemyCurve = new THREE.CatmullRomCurve3(enemyPathPts);
+
+const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8d8678, roughness: 0.95 });
+const fordIdx = roadPts.reduce((best, p, i) => Math.abs(p.x - riverX(p.z)) < Math.abs(roadPts[best].x - riverX(roadPts[best].z)) ? i : best, 0);
+{
+  const stones = [];
+  for (let k = -4; k <= 4; k++) {
+    const i = Math.min(ROAD_SAMPLES, Math.max(0, fordIdx + k*3));
+    const p = roadPts[i];
+    stones.push([p.x + (hash(k,7)-0.5)*4, p.z + (hash(k,13)-0.5)*4]);
+  }
+  for (const [sx, sz] of stones) {
+    const s = new THREE.Mesh(new THREE.DodecahedronGeometry(1.1 + hash(sx|0, sz|0)*0.9, 0), stoneMat);
+    s.position.set(sx, terrainHeight(sx, sz) + 0.05, sz);
+    s.scale.y = 0.5;
+    s.rotation.set(hash(sx|0,1)*3, hash(sz|0,2)*3, 0);
+    s.castShadow = s.receiveShadow = true;
+    scene.add(s);
+  }
+}
+
+{
+  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 2.6, 6);
+  const canopyA = new THREE.ConeGeometry(2.0, 5.2, 8);
+  const canopyB = new THREE.SphereGeometry(2.1, 8, 6);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5b4230, roughness: 1 });
+  const canAMat = new THREE.MeshStandardMaterial({ color: 0x2d5a27, roughness: 1 });
+  const canBMat = new THREE.MeshStandardMaterial({ color: 0x4a7a33, roughness: 1 });
+  const spots = [];
+  for (let tries = 0; tries < 6000 && spots.length < 380; tries++) {
+    const x = (hash(tries, 101) - 0.5) * (W - 14);
+    const z = (hash(tries, 202) - 0.5) * (D - 14);
+    if (fbm(x*0.03 + 11, z*0.03 + 5, 3) < 0.52) continue;
+    const h = terrainHeight(x, z);
+    const hx = terrainHeight(x + 1.5, z) - h, hz = terrainHeight(x, z + 1.5) - h;
+    if (h < 0.2 || h > 14 || Math.hypot(hx, hz) / 1.5 > 0.5) continue;
+    if (roadDistance(x, z) < 7) continue;
+    if (Math.abs(x - riverX(z)) < 10) continue;
+    if (Math.hypot(x - KEEP.x, z - KEEP.y) < 26) continue;
+    if (Math.hypot(x - SPAWN.x, z - SPAWN.y) < 12) continue;
+    spots.push([x, h, z, hash(tries, 303)]);
+  }
+  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
+  const canAInst = new THREE.InstancedMesh(canopyA, canAMat, spots.length);
+  const canBInst = new THREE.InstancedMesh(canopyB, canBMat, spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0,1,0), sc = new THREE.Vector3();
+  spots.forEach(([x, h, z, r], i) => {
+    const s = 0.75 + r * 0.75;
+    q.setFromAxisAngle(up, r * 6.28);
+    sc.set(s, s, s);
+    m.compose(new THREE.Vector3(x, h + 1.2*s, z), q, sc); trunkInst.setMatrixAt(i, m);
+    m.compose(new THREE.Vector3(x, h + (3.4 + r)*s, z), q, sc);
+    if (r < 0.5) canAInst.setMatrixAt(i, m); else canBInst.setMatrixAt(i, m);
+  });
+  [trunkInst, canAInst, canBInst].forEach(im => { im.castShadow = im.receiveShadow = true; scene.add(im); });
+}
+
+{
+  const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+  const rockInst = new THREE.InstancedMesh(rockGeo, stoneMat, 130);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  let placed = 0;
+  for (let tries = 0; tries < 3000 && placed < 130; tries++) {
+    let x, z;
+    if (tries % 2 === 0) {
+      z = (hash(tries, 404) - 0.5) * (D - 20);
+      x = riverX(z) + (hash(tries, 505) > 0.5 ? 1 : -1) * (8 + hash(tries, 606) * 5);
+    } else {
+      x = (hash(tries, 707) - 0.5) * (W - 20);
+      z = (hash(tries, 808) - 0.5) * (D - 20);
+      if (roadDistance(x, z) < 8) continue;
+    }
+    const h = terrainHeight(x, z);
+    if (h < -2 || h > 22) continue;
+    const s = 0.5 + hash(tries, 909) * 1.8;
+    q.setFromEuler(e.set(hash(tries, 11) * 3, hash(tries, 22) * 3, hash(tries, 33) * 3));
+    m.compose(new THREE.Vector3(x, h + s * 0.3, z), q, new THREE.Vector3(s, s * 0.7, s));
+    rockInst.setMatrixAt(placed++, m);
+  }
+  rockInst.count = placed;
+  rockInst.castShadow = rockInst.receiveShadow = true;
+  scene.add(rockInst);
+}
+
+function makeLabel(text, x, y, z, scale = 1) {
+  const cnv = document.createElement('canvas');
+  cnv.width = 512; cnv.height = 128;
+  const ctx = cnv.getContext('2d');
+  ctx.font = 'bold 64px Georgia, serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(10,12,8,0.55)';
+  ctx.fillRect(0, 34, 512, 60);
+  ctx.fillStyle = '#e8dcbf';
+  ctx.fillText(text, 256, 66);
+  const tex = new THREE.CanvasTexture(cnv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  spr.scale.set(20 * scale, 5 * scale, 1);
+  spr.position.set(x, y, z);
+  scene.add(spr);
+}
+
+{
+  const keep = new THREE.Group();
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x9a948a, roughness: 0.9 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x4a5568, roughness: 0.8 });
+  const ky = terrainHeight(KEEP.x, KEEP.y);
+  const tower = new THREE.Mesh(new THREE.CylinderGeometry(4, 4.8, 15, 12), wallMat);
+  tower.position.set(0, 7.5, 0); tower.castShadow = tower.receiveShadow = true;
+  keep.add(tower);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(5.2, 5, 12), roofMat);
+  roof.position.set(0, 17.4, 0); roof.castShadow = true;
+  keep.add(roof);
+  for (let i = 0; i < 8; i++) {
+    const c = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 1.1), wallMat);
+    const a = i / 8 * Math.PI * 2;
+    c.position.set(Math.cos(a) * 4.1, 15.6, Math.sin(a) * 4.1);
+    c.castShadow = true;
+    keep.add(c);
+  }
+  const gateRef = roadPts[ROAD_SAMPLES - 15];
+  const gateDir = new THREE.Vector3(KEEP.x - gateRef.x, 0, KEEP.y - gateRef.z).normalize();
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(22, 6, 2.4), wallMat);
+  wall.position.copy(gateDir.clone().multiplyScalar(-7)).setY(3);
+  wall.lookAt(0, 3, 0);
+  wall.castShadow = wall.receiveShadow = true;
+  keep.add(wall);
+  for (let i = 0; i < 2; i++) {
+    const house = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3, 3.6), wallMat);
+    body.position.y = 1.5; body.castShadow = body.receiveShadow = true;
+    const hroof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 2.2, 4), roofMat);
+    hroof.position.y = 4.1; hroof.rotation.y = Math.PI/4; hroof.castShadow = true;
+    house.add(body, hroof);
+    house.position.set(i === 0 ? -12 : 8, 0, i === 0 ? 6 : -9);
+    house.rotation.y = i * 1.3;
+    keep.add(house);
+  }
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 9), new THREE.MeshStandardMaterial({ color: 0x3a2b14 }));
+  pole.position.set(0, 24, 0); keep.add(pole);
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 2.2),
+    new THREE.MeshStandardMaterial({ color: 0x7b2d2d, side: THREE.DoubleSide }));
+  banner.position.set(1.8, 26.5, 0); keep.add(banner);
+  keep.position.set(KEEP.x, ky, KEEP.y);
+  scene.add(keep);
+  makeLabel('Strażnica', KEEP.x, ky + 32, KEEP.y, 0.9);
+}
+
+{
+  const spawnY = terrainHeight(SPAWN.x, SPAWN.y);
+  const portal = new THREE.Group();
+  const archMat = new THREE.MeshStandardMaterial({ color: 0x6f6a60, roughness: 1 });
+  const p1 = new THREE.Mesh(new THREE.BoxGeometry(1.6, 8, 1.6), archMat);
+  p1.position.set(-2.4, 4, 0);
+  const p2 = p1.clone(); p2.position.x = 2.4;
+  const top = new THREE.Mesh(new THREE.BoxGeometry(6.6, 1.6, 1.8), archMat);
+  top.position.y = 8.4;
+  [p1, p2, top].forEach(m => { m.castShadow = m.receiveShadow = true; portal.add(m); });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(2.5, 0.3, 10, 40),
+    new THREE.MeshStandardMaterial({ color: 0x7b2fbe, emissive: 0x7b2fbe, emissiveIntensity: 1.6 }));
+  ring.position.y = 4;
+  portal.add(ring);
+  portal.position.set(SPAWN.x, spawnY, SPAWN.y);
+  portal.lookAt(SPAWN.x + 20, spawnY, SPAWN.y - 14);
+  scene.add(portal);
+  makeLabel('Wylot hordy', SPAWN.x, spawnY + 13, SPAWN.y, 0.8);
+  makeLabel('Kamienny Bród', roadPts[fordIdx].x, 5.5, roadPts[fordIdx].z, 0.7);
+}
+
+const slotMat = new THREE.MeshStandardMaterial({ color: 0x77705f, roughness: 0.9 });
+const runeMat = new THREE.MeshStandardMaterial({
+  color: 0x54d8e8, emissive: 0x54d8e8, emissiveIntensity: 0.9, transparent: true, opacity: 0.85, side: THREE.DoubleSide
+});
+const slots = [];
+{
+  const ringGeo = new THREE.TorusGeometry(2.2, 0.28, 8, 28);
+  const runeGeo = new THREE.RingGeometry(2.5, 3.1, 32);
+  for (const p of SLOT_PCT.map(pctToWorld)) {
+    let x = p.x, z = p.y;
+    let bx = x, bz = z, bd = Infinity, bi = 0;
+    for (let i = 0; i <= ROAD_SAMPLES; i += 2) {
+      const q = roadPts[i], dx = x - q.x, dz = z - q.z, d2 = dx*dx + dz*dz;
+      if (d2 < bd) { bd = d2; bx = q.x; bz = q.z; bi = i; }
+    }
+    if (bd < 49) {
+      const dir = new THREE.Vector2(x - bx, z - bz).normalize().multiplyScalar(7.5);
+      x = bx + dir.x; z = bz + dir.y;
+    }
+    const y = terrainHeight(x, z);
+    const ring = new THREE.Mesh(ringGeo, slotMat);
+    ring.rotation.x = Math.PI/2; ring.position.set(x, y + 0.15, z);
+    ring.receiveShadow = true;
+    const rune = new THREE.Mesh(runeGeo, runeMat.clone());
+    rune.rotation.x = -Math.PI/2; rune.position.set(x, y + 0.22, z);
+    scene.add(ring, rune);
+    slots.push({ x, z, y, ring, rune, tower: null });
+  }
+}
+
+const state = { gold: 240, lives: 10, wave: 0, running: false, over: false };
+const enemies = [], bolts = [];
+const goldEl = document.getElementById('gold'), waveEl = document.getElementById('wave'), livesEl = document.getElementById('lives');
+const waveBtn = document.getElementById('waveBtn');
+
+const towerBodyMat = new THREE.MeshStandardMaterial({ color: 0x8d8678, roughness: 0.85 });
+const crystalMat = new THREE.MeshStandardMaterial({ color: 0x7ec8ff, emissive: 0x7ec8ff, emissiveIntensity: 1.4 });
+
+function buildTower(slot) {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.1, 4.6, 10), towerBodyMat);
+  base.position.y = 2.3; base.castShadow = base.receiveShadow = true;
+  const plat = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 1.9, 0.9, 10), towerBodyMat);
+  plat.position.y = 5; plat.castShadow = true;
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.9), crystalMat);
+  crystal.position.y = 6.6;
+  g.add(base, plat, crystal);
+  g.position.set(slot.x, slot.y, slot.z);
+  scene.add(g);
+  slot.tower = { group: g, crystal, cd: 0, range: 20, dmg: 30 };
+  slot.rune.visible = false;
+  const rangeRing = new THREE.Mesh(new THREE.RingGeometry(slot.tower.range - 0.25, slot.tower.range, 48),
+    new THREE.MeshBasicMaterial({ color: 0x54d8e8, transparent: true, opacity: 0.25, side: THREE.DoubleSide }));
+  rangeRing.rotation.x = -Math.PI/2;
+  rangeRing.position.set(slot.x, slot.y + 0.3, slot.z);
+  scene.add(rangeRing);
+  setTimeout(() => scene.remove(rangeRing), 2500);
+}
+
+function spawnGoblin() {
+  const g = new THREE.Group();
+  const skin = new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(0.26 + Math.random()*0.06, 0.45, 0.32), roughness: 0.9 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.55, 0.9, 4, 8), skin);
+  body.position.y = 1.1; body.castShadow = true;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), skin);
+  head.position.y = 2.1; head.castShadow = true;
+  const earGeo = new THREE.ConeGeometry(0.14, 0.5, 4);
+  const e1 = new THREE.Mesh(earGeo, skin); e1.position.set(0.42, 2.25, 0); e1.rotation.z = -1.1;
+  const e2 = new THREE.Mesh(earGeo, skin); e2.position.set(-0.42, 2.25, 0); e2.rotation.z = 1.1;
+  const weapon = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.2, 0.12),
+    new THREE.MeshStandardMaterial({ color: 0x6b5a35 }));
+  weapon.position.set(0.65, 1.3, 0.2); weapon.rotation.z = 0.5;
+  g.add(body, head, e1, e2, weapon);
+  const barBg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x1a1a1a }));
+  barBg.scale.set(1.7, 0.22, 1); barBg.position.y = 3.1;
+  const barFg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x4ec44e }));
+  barFg.center.set(0, 0.5); barFg.scale.set(1.6, 0.14, 1); barFg.position.set(-0.8, 3.1, 0.001);
+  g.add(barBg, barFg);
+  const hp = 40 + state.wave * 14;
+  const e = {
+    group: g, t: 0, hp, maxHp: hp, speed: Math.min(4.2, 2.9 + state.wave * 0.12),
+    barFg, dead: false, flash: 0, mats: [skin]
+  };
+  const p = enemyCurve.getPointAt(0);
+  g.position.copy(p);
+  scene.add(g);
+  enemies.push(e);
+}
+
+function damageEnemy(e, dmg) {
+  e.hp -= dmg;
+  e.flash = 0.12;
+  e.mats.forEach(m => m.emissive.setHex(0xffffff));
+  if (e.hp <= 0 && !e.dead) {
+    e.dead = true;
+    state.gold += 12;
+    goldEl.textContent = state.gold;
+  }
+}
+
+waveBtn.addEventListener('click', () => {
+  if (state.running || state.over) return;
+  state.running = true;
+  state.wave++;
+  waveEl.textContent = state.wave;
+  waveBtn.disabled = true;
+  const count = 6 + state.wave * 2;
+  for (let i = 0; i < count; i++) setTimeout(() => { if (!state.over) spawnGoblin(); }, i * 1100);
+  setTimeout(() => {
+    state.running = false;
+    waveBtn.disabled = false;
+    waveBtn.textContent = `Fala ${state.wave + 1}`;
+  }, count * 1100 + 2000);
+});
+
+const ray = new THREE.Raycaster();
+const ptr = new THREE.Vector2();
+let hovered = null;
+addEventListener('pointermove', (ev) => {
+  ptr.x = (ev.clientX / innerWidth) * 2 - 1;
+  ptr.y = -(ev.clientY / innerHeight) * 2 + 1;
+});
+addEventListener('click', () => {
+  ray.setFromCamera(ptr, camera);
+  const hits = ray.intersectObjects(slots.filter(s => !s.tower).map(s => s.ring));
+  if (hits.length) {
+    const slot = slots.find(s => s.ring === hits[0].object);
+    if (state.gold >= 100) {
+      state.gold -= 100;
+      goldEl.textContent = state.gold;
+      buildTower(slot);
+    }
+  }
+});
+
+const clock = new THREE.Clock();
+const v3a = new THREE.Vector3(), v3b = new THREE.Vector3();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  const wPos = water.geometry.attributes.position;
+  for (let i = 0; i < wPos.count; i++) {
+    const x = waterBase[i*3], z = waterBase[i*3+2];
+    wPos.setY(i, Math.sin(x*0.5 + t*1.3) * 0.12 + Math.sin(z*0.35 + t*0.9) * 0.09);
+  }
+  wPos.needsUpdate = true;
+
+  ray.setFromCamera(ptr, camera);
+  const freeSlots = slots.filter(s => !s.tower);
+  const hit = ray.intersectObjects(freeSlots.map(s => s.ring))[0];
+  freeSlots.forEach(s => { s.rune.material.emissiveIntensity = 0.7 + Math.sin(t*3 + s.x) * 0.25; });
+  renderer.domElement.style.cursor = hit ? 'pointer' : 'default';
+
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    if (e.flash > 0) { e.flash -= dt; if (e.flash <= 0) e.mats.forEach(m => m.emissive.setHex(0x000000)); }
+    if (e.dead) {
+      e.group.scale.multiplyScalar(1 - dt * 4);
+      if (e.group.scale.x < 0.05) { scene.remove(e.group); enemies.splice(i, 1); }
+      continue;
+    }
+    let spd = e.speed;
+    const cur = enemyCurve.getPointAt(Math.min(0.9999, e.t));
+    if (Math.abs(cur.z) < 14 && Math.abs(cur.x - riverX(cur.z)) < 9) spd *= 0.65;
+    e.t += (spd * dt) / 300;
+    const np = enemyCurve.getPointAt(Math.min(0.9999, e.t));
+    e.group.position.copy(np);
+    e.group.position.y += Math.abs(Math.sin(t * 9 + e.t * 40)) * 0.14;
+    const ahead = enemyCurve.getPointAt(Math.min(0.9999, e.t + 0.004));
+    e.group.lookAt(ahead);
+    e.barFg.scale.x = 1.6 * (e.hp / e.maxHp);
+    if (e.t >= 0.999) {
+      scene.remove(e.group); enemies.splice(i, 1);
+      state.lives--;
+      livesEl.textContent = state.lives;
+      if (state.lives <= 0 && !state.over) {
+        state.over = true;
+        document.getElementById('overlay').style.display = 'flex';
+      }
+    }
+  }
+
+  for (const slot of slots) {
+    if (!slot.tower) continue;
+    const tw = slot.tower;
+    tw.crystal.rotation.y += dt * 2;
+    tw.crystal.position.y = 6.6 + Math.sin(t * 2 + slot.x) * 0.2;
+    tw.cd -= dt;
+    if (tw.cd <= 0) {
+      let best = null, bestT = 2;
+      for (const e of enemies) {
+        if (e.dead) continue;
+        const d = e.group.position.distanceTo(slot.tower.group.position);
+        if (d < tw.range) {
+          const tt = 1 - e.t;
+          if (tt < bestT) { bestT = tt; best = e; }
+        }
+      }
+      if (best) {
+        tw.cd = 0.7;
+        const bolt = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), crystalMat);
+        bolt.position.copy(tw.crystal.getWorldPosition(v3b));
+        scene.add(bolt);
+        bolts.push({ mesh: bolt, target: best, life: 0 });
+      }
+    }
+  }
+
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i];
+    b.life += dt * 4;
+    const tp = b.target.dead ? null : b.target.group.position.clone().setY(b.target.group.position.y + 1.4);
+    if (!tp || b.life >= 1) {
+      if (tp) damageEnemy(b.target, 30);
+      scene.remove(b.mesh);
+      bolts.splice(i, 1);
+      continue;
+    }
+    b.mesh.position.lerp(tp, Math.min(1, b.life));
+  }
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+window.KAMIENNY_BROD = {
+  size: { width: W, depth: D },
+  waterLevel: WATER_Y,
+  ford: { x: FORD.x, z: FORD.y },
+  spawn: { x: SPAWN.x, z: SPAWN.y },
+  gate: { x: KEEP.x, z: KEEP.y },
+  path: enemyCurve.getPoints(200).map(p => [p.x, p.y, p.z]),
+  towerSlots: slots.map(s => [s.x, s.y, s.z]),
+  terrainHeight
+};
+</script>
+</body>
+</html>
